@@ -1,0 +1,362 @@
+// Package commentapi:
+//
+//	comments := commentapi.New(commentapi.Config{Router: r, Auth: auth, DB: db.DB, Dialect: string(db.Dialect), Admin: perms.Require("comments", "manage")})
+//	err := comments.Init()
+//
+// Routes: GET POST /api/comments?topic=post:hello  DELETE /api/comments/:id  /api/comments/admin
+// Custom: Config{Check: onlyBuyers, Open: true}
+package commentapi
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	authapi "github.com/SORNISITH/auth-api"
+	dbtable "github.com/SORNISITH/db-table"
+	"github.com/gin-gonic/gin"
+)
+
+// Comment [Public]: a comment, or a review when it has stars.
+type Comment struct {
+	ID        string `json:"id" db:"id,key,size=40"`
+	Topic     string `json:"topic" db:"topic,size=191,index"` // "post:hello", "product:abc"
+	UserID    string `json:"-" db:"user_id,size=191,index"`
+	Once      string `json:"-" db:"once,size=64,unique"` // one review for each user and topic
+	Name      string `json:"name" db:"name,size=100"`
+	Stars     int64  `json:"stars" db:"stars"` // 1 to 5, 0 = a comment without stars
+	Text      string `json:"text" db:"text"`
+	Reply     string `json:"reply" db:"reply"` // answer of the owner
+	Approved  bool   `json:"approved" db:"approved"`
+	CreatedAt int64  `json:"created_at" db:"created_at,index"`
+}
+
+// Summary [Public]: stars of a topic.
+type Summary struct {
+	Count   int64   `json:"count"` // approved reviews
+	Average float64 `json:"average"`
+}
+
+// Config [Public]: settings and dependencies.
+type Config struct {
+	Router     gin.IRouter                                                    // r, or nil -> no routes
+	Auth       authapi.Authenticator                                          // required with Router
+	DB         *sql.DB                                                        // required
+	Dialect    string                                                         // "sqlite" (default) | "postgres" | "mysql"
+	Table      string                                                         // "nz_comments" (default)
+	Prefix     string                                                         // "/api/comments" (default)
+	Open       bool                                                           // true -> visible at once; false (default): after Approve
+	MaxLength  int                                                            // 2000 (default), letters
+	MaxPerHour int                                                            // 10 (default), comments of one user
+	Name       func(ctx context.Context, user authapi.User) (string, error)   // name to show; the username (default), never the email
+	Check      func(ctx context.Context, user authapi.User, c *Comment) error // the topic exists, the user has bought it; the error is shown to the user
+	OnNew      func(ctx context.Context, c Comment)                           // tell the owner
+	Admin      gin.HandlerFunc                                                // perms.Require("comments", "manage"); nil -> no admin routes
+	Logger     *slog.Logger                                                   // slog.Default() (default)
+}
+
+// Module [Public]: saves comments and reviews.
+type Module struct {
+	config Config
+	table  dbtable.Table[Comment]
+}
+
+// Error [Public]: a message for the user with its HTTP status.
+type Error struct {
+	Status  int
+	Message string
+}
+
+// Error [Public]: returns the message.
+func (e *Error) Error() string { return e.Message }
+
+// ErrNotFound [Public]: there is no such comment.
+var ErrNotFound error = &Error{http.StatusNotFound, "comment not found"}
+
+var topicName = regexp.MustCompile(`^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N}:/_.-]{0,190}$`)
+
+// New [Public]: creates the module.
+func New(config Config) *Module {
+	if config.Dialect == "" {
+		config.Dialect = "sqlite"
+	}
+	if config.Table == "" {
+		config.Table = "nz_comments"
+	}
+	if config.Prefix == "" {
+		config.Prefix = "/api/comments"
+	}
+	if config.MaxLength <= 0 {
+		config.MaxLength = 2000
+	}
+	if config.MaxPerHour <= 0 {
+		config.MaxPerHour = 10
+	}
+	if config.Name == nil {
+		config.Name = func(_ context.Context, user authapi.User) (string, error) { return user.Username, nil }
+	}
+	if config.Logger == nil {
+		config.Logger = slog.Default()
+	}
+	return &Module{config, dbtable.Table[Comment]{DB: config.DB, Dialect: config.Dialect, Name: config.Table}}
+}
+
+// Init [Public]: creates the table and mounts the routes.
+func (m *Module) Init() error {
+	c := m.config
+	if c.DB == nil || c.Router != nil && c.Auth == nil {
+		return errors.New("comment-api: DB is required, and Auth with Router")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := m.table.Sync(ctx); err != nil {
+		return fmt.Errorf("comment-api: %w", err)
+	}
+	if c.Router == nil {
+		return nil
+	}
+	r := c.Router.Group(c.Prefix)
+	r.GET("", c.Auth.InjectUser(), m.handleList)
+	r.POST("", c.Auth.RequireAuth(), m.handleAdd)
+	r.DELETE("/:id", c.Auth.RequireAuth(), m.handleDelete)
+	if c.Admin != nil {
+		admin := r.Group("/admin", c.Auth.RequireAuth(), c.Admin)
+		admin.GET("", m.handleAll)
+		admin.PUT("/:id", m.handleChange)
+		admin.DELETE("/:id", m.handleRemove)
+	}
+	return nil
+}
+
+// Add [Public]: saves a comment of a user; with stars it is a review, one for each topic.
+func (m *Module) Add(ctx context.Context, user authapi.User, topic, text string, stars int64) (Comment, error) {
+	c := Comment{ID: strings.ToLower(rand.Text()), Topic: topic, UserID: user.ID, Stars: stars, Text: text, Approved: m.config.Open, CreatedAt: time.Now().UnixMilli()}
+	if user.ID == "" {
+		return c, errors.New("comment-api: the ID of the user is required")
+	}
+	if !topicName.MatchString(topic) {
+		return c, &Error{http.StatusBadRequest, "wrong topic"}
+	}
+	if stars < 0 || stars > 5 {
+		return c, &Error{http.StatusBadRequest, "1 to 5 stars"}
+	}
+	if err := clean("text", &c.Text, m.config.MaxLength, stars == 0); err != nil {
+		return c, err
+	}
+	name, err := m.config.Name(ctx, user)
+	if err != nil {
+		return c, err
+	}
+	if c.Name = strings.TrimSpace(name); c.Name == "" || len([]rune(c.Name)) > 100 {
+		c.Name = "User"
+	}
+	if m.config.Check != nil {
+		if err := m.config.Check(ctx, user, &c); err != nil {
+			return c, &Error{http.StatusForbidden, err.Error()}
+		}
+	}
+	// shortcut: two at the same moment can pass the limit together, enough against spam.
+	last, err := m.table.Find(ctx, "WHERE user_id = ? AND created_at > ? LIMIT ?", user.ID, c.CreatedAt-time.Hour.Milliseconds(), m.config.MaxPerHour)
+	if err != nil {
+		return c, err
+	}
+	if len(last) >= m.config.MaxPerHour {
+		return c, &Error{http.StatusTooManyRequests, "too many comments, try again later"}
+	}
+	c.Once = c.ID
+	if stars > 0 {
+		hash := sha256.Sum256([]byte(user.ID + "\x00" + topic))
+		c.Once = hex.EncodeToString(hash[:])
+	}
+	if err := m.table.Insert(ctx, c); err != nil {
+		if old, findErr := m.table.Find(ctx, "WHERE once = ?", c.Once); findErr == nil && len(old) > 0 {
+			return c, &Error{http.StatusConflict, "you already wrote a review, delete it first"}
+		}
+		return c, err
+	}
+	if m.config.OnNew != nil {
+		m.config.OnNew(context.WithoutCancel(ctx), c)
+	}
+	return c, nil
+}
+
+// List [Public]: returns approved comments and the own waiting ones, newest first; before is a CreatedAt, 0 = newest.
+func (m *Module) List(ctx context.Context, topic, userID string, before int64, limit int) ([]Comment, error) {
+	if before <= 0 {
+		before = 1 << 62
+	}
+	return m.table.Find(ctx, "WHERE topic = ? AND (approved = ? OR user_id = ?) AND created_at < ? ORDER BY created_at DESC, id LIMIT ?", topic, true, userID, before, min(max(limit, 1), 100))
+}
+
+// Stars [Public]: returns the number of approved reviews and their average.
+func (m *Module) Stars(ctx context.Context, topic string) (Summary, error) {
+	var s Summary
+	var sum int64
+	query := "SELECT COUNT(*), COALESCE(SUM(stars), 0) FROM " + m.config.Table + " WHERE topic = ? AND approved = ? AND stars > 0"
+	if m.config.Dialect == "postgres" {
+		query = strings.Replace(strings.Replace(query, "?", "$1", 1), "?", "$2", 1)
+	}
+	err := m.config.DB.QueryRowContext(ctx, query, topic, true).Scan(&s.Count, &sum)
+	if s.Count > 0 {
+		s.Average = float64(sum) / float64(s.Count)
+	}
+	return s, err
+}
+
+// Waiting [Public]: returns comments that are not approved, oldest first.
+func (m *Module) Waiting(ctx context.Context) ([]Comment, error) {
+	return m.table.Find(ctx, "WHERE approved = ? ORDER BY created_at, id LIMIT 100", false)
+}
+
+// Change [Public]: approves or hides a comment and saves the answer of the owner.
+func (m *Module) Change(ctx context.Context, id string, approved bool, reply string) (Comment, error) {
+	if err := clean("reply", &reply, m.config.MaxLength, false); err != nil {
+		return Comment{}, err
+	}
+	if _, err := m.table.Exec(ctx, "UPDATE {t} SET approved = ?, reply = ? WHERE id = ?", approved, reply, id); err != nil {
+		return Comment{}, err
+	}
+	found, err := m.table.Find(ctx, "WHERE id = ?", id)
+	if err == nil && len(found) == 0 {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return Comment{}, err
+	}
+	return found[0], nil
+}
+
+// Delete [Public]: deletes a comment of the user, any comment with "".
+func (m *Module) Delete(ctx context.Context, id, userID string) error {
+	n, err := m.table.Exec(ctx, "DELETE FROM {t} WHERE id = ? AND (user_id = ? OR ? = '')", id, userID, userID)
+	if err == nil && n == 0 {
+		err = ErrNotFound
+	}
+	return err
+}
+
+// DeleteUser [Public]: deletes all comments of a user, for authapi.Config{OnDelete}.
+func (m *Module) DeleteUser(ctx context.Context, userID string) error {
+	_, err := m.table.Exec(ctx, "DELETE FROM {t} WHERE user_id = ?", userID)
+	return err
+}
+
+// clean [Private]: removes spaces around the text and letters that databases refuse, and checks its length.
+func clean(name string, text *string, size int, required bool) error {
+	*text = strings.TrimSpace(strings.ReplaceAll(strings.ToValidUTF8(*text, ""), "\x00", ""))
+	if required && *text == "" {
+		return &Error{http.StatusBadRequest, name + " is required"}
+	}
+	if len([]rune(*text)) > size {
+		return &Error{http.StatusBadRequest, fmt.Sprintf("%s: %d characters at most", name, size)}
+	}
+	return nil
+}
+
+// answer [Private]: writes the value, or the error.
+func (m *Module) answer(c *gin.Context, value any, err error) {
+	c.Header("Cache-Control", "no-store")
+	var refused *Error
+	switch {
+	case errors.As(err, &refused):
+		c.JSON(refused.Status, gin.H{"error": refused.Message})
+	case err != nil:
+		m.config.Logger.Error("comment-api: "+c.Request.Method+" "+c.FullPath(), "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "something went wrong, try again"})
+	case value == nil:
+		c.Status(http.StatusNoContent)
+	default:
+		c.JSON(http.StatusOK, value)
+	}
+}
+
+// body [Private]: reads the JSON body, or answers 400.
+func body(c *gin.Context, into any) bool {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
+	if err := c.ShouldBindJSON(into); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON body"})
+		return false
+	}
+	return true
+}
+
+// handleList [Route]: GET /api/comments?topic=post:hello&before=
+func (m *Module) handleList(c *gin.Context) {
+	user, _ := m.config.Auth.CurrentUser(c)
+	ctx, topic := c.Request.Context(), c.Query("topic")
+	before, _ := strconv.ParseInt(c.Query("before"), 10, 64)
+	comments, err := m.List(ctx, topic, user.ID, before, 30)
+	if err != nil {
+		m.answer(c, nil, err)
+		return
+	}
+	stars, err := m.Stars(ctx, topic)
+	// "mine" lets the page show a delete button.
+	mine := []string{}
+	for _, comment := range comments {
+		if user.ID != "" && comment.UserID == user.ID {
+			mine = append(mine, comment.ID)
+		}
+	}
+	m.answer(c, gin.H{"items": comments, "stars": stars, "mine": mine, "signed_in": user.ID != ""}, err)
+}
+
+// handleAdd [Route]: POST /api/comments
+func (m *Module) handleAdd(c *gin.Context) {
+	var in struct {
+		Topic, Text string
+		Stars       int64
+	}
+	user, ok := m.config.Auth.CurrentUser(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"authenticated": false})
+		return
+	}
+	if body(c, &in) {
+		comment, err := m.Add(c.Request.Context(), user, in.Topic, in.Text, in.Stars)
+		m.answer(c, comment, err)
+	}
+}
+
+// handleDelete [Route]: DELETE /api/comments/:id
+func (m *Module) handleDelete(c *gin.Context) {
+	user, ok := m.config.Auth.CurrentUser(c)
+	if !ok || user.ID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"authenticated": false})
+		return
+	}
+	m.answer(c, nil, m.Delete(c.Request.Context(), c.Param("id"), user.ID))
+}
+
+// handleAll [Route]: GET /api/comments/admin
+func (m *Module) handleAll(c *gin.Context) {
+	comments, err := m.Waiting(c.Request.Context())
+	m.answer(c, comments, err)
+}
+
+// handleChange [Route]: PUT /api/comments/admin/:id
+func (m *Module) handleChange(c *gin.Context) {
+	var in struct {
+		Approved bool
+		Reply    string
+	}
+	if body(c, &in) {
+		comment, err := m.Change(c.Request.Context(), c.Param("id"), in.Approved, in.Reply)
+		m.answer(c, comment, err)
+	}
+}
+
+// handleRemove [Route]: DELETE /api/comments/admin/:id
+func (m *Module) handleRemove(c *gin.Context) {
+	m.answer(c, nil, m.Delete(c.Request.Context(), c.Param("id"), ""))
+}

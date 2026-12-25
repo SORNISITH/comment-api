@@ -1,0 +1,3 @@
+[
+  {"method": "GET", "path": "/api/comments?topic=post:hello", "label": "Comments", "description": "Comments and stars of a topic.", "expect_status": 200, "expect_body": "\"items\""}
+]
