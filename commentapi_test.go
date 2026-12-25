@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,6 +106,12 @@ func TestComments(t *testing.T) {
 		call(t, r, "ann", "PUT", path+"/admin/"+first.ID, `{"approved":true}`, 403, nil)
 		call(t, r, "boss", "PUT", path+"/admin/none", `{"approved":true}`, 404, nil)
 		call(t, r, "boss", "PUT", path+"/admin/"+first.ID, `{"approved":true,"reply":"thanks"}`, 200, nil)
+		all := []Comment{}
+		call(t, r, "boss", "GET", path+"/admin?all=1", "", 200, &all)
+		if !slices.ContainsFunc(all, func(c Comment) bool { return c.ID == first.ID && c.Approved }) {
+			t.Error("the owner does not see an approved comment: ", all)
+		}
+		call(t, r, "ann", "GET", path+"/admin?all=1", "", 403, nil)
 		call(t, r, "bob", "POST", path, `{"topic":"post:ភ្នំពេញ","stars":1}`, 200, &first)
 		if _, err := m.Change(t.Context(), first.ID, true, ""); err != nil {
 			t.Fatal(err)
@@ -113,7 +120,25 @@ func TestComments(t *testing.T) {
 			t.Errorf("%+v", page)
 		}
 		call(t, r, "ann", "DELETE", path+"/"+first.ID, "", 404, nil)
+		// Answers: one level, waiting for the owner like every comment, gone with their comment.
+		var answer, second Comment
+		call(t, r, "ann", "POST", path, `{"parent":"`+first.ID+`","text":"why?","stars":5}`, 200, &answer)
+		call(t, r, "ann", "POST", path, `{"parent":"`+first.ID+`","text":" "}`, 400, nil)
+		call(t, r, "bob", "POST", path, `{"parent":"`+answer.ID+`","text":"so"}`, 404, nil) // not visible yet
+		if page := list(""); len(page.Items) != 2 || len(page.Items[0].Answers) != 0 {
+			t.Errorf("%+v", page)
+		}
+		if _, err := m.Change(t.Context(), answer.ID, true, ""); err != nil {
+			t.Fatal(err)
+		}
+		call(t, r, "bob", "POST", path, `{"parent":"`+answer.ID+`","text":"so"}`, 200, &second)
+		if page := list("bob"); answer.Stars != 0 || answer.Topic != first.Topic || len(page.Items) != 2 || len(page.Items[0].Answers) != 2 || page.Items[0].Answers[1].ID != second.ID || page.Stars.Count != 2 {
+			t.Errorf("%+v", page)
+		}
 		call(t, r, "bob", "DELETE", path+"/"+first.ID, "", 204, nil)
+		if all, err := m.All(t.Context(), 0); err != nil || slices.ContainsFunc(all, func(c Comment) bool { return c.Parent != "" }) {
+			t.Error("answers without their comment: ", all, err)
+		}
 		call(t, r, "ann", "POST", path, `{"topic":"post:b","text":"3"}`, 200, nil)
 		call(t, r, "ann", "POST", path, `{"topic":"post:b","text":"4"}`, 200, nil)
 		call(t, r, "ann", "POST", path, `{"topic":"post:b","text":"5"}`, 429, nil)

@@ -50,6 +50,7 @@ commentapi.Config{UI: commentui.New(commentui.Config{Prefix: "/comments"})}
 
 - `commentapi.New(config Config) *Module`, `(m *Module) Init() error`
 - `Add(ctx, user, topic, text, stars) (Comment, error)`: stars `0` = a comment
+- `Answer(ctx, user, commentID, text) (Comment, error)`: from user to user; `Comment.Answers` has them, oldest first
 - `List(ctx, topic, userID, before, limit) ([]Comment, error)`, `Stars(ctx, topic) (Summary, error)`
 - `Waiting(ctx) ([]Comment, error)`, `Change(ctx, id, approved, reply) (Comment, error)`, `Delete(ctx, id, userID) error`, `DeleteUser(ctx, userID) error`
 
@@ -59,8 +60,10 @@ commentapi.Config{UI: commentui.New(commentui.Config{Prefix: "/comments"})}
 | --- | --- | --- |
 | `GET` | `/api/comments?topic=post:hello&before=` | `{"items": [], "stars": {"count": 2, "average": 4.5}, "mine": [], "signed_in": true}` |
 | `POST` | `/api/comments` `{"topic": "", "text": "", "stars": 5}` | comment; `409` second review; `429` too many |
-| `DELETE` | `/api/comments/:id` | `204` |
+| `POST` | `/api/comments` `{"parent": "COMMENT_ID", "text": ""}` | answer to a comment |
+| `DELETE` | `/api/comments/:id` | `204`, with its answers |
 | `GET` | `/api/comments/admin` | comments to check |
+| `GET` | `/api/comments/admin?all=1&before=` | 100 comments of all topics, newest first |
 | `PUT` `DELETE` | `/api/comments/admin/:id` `{"approved": true, "reply": ""}` | comment / `204` |
 
 ## Limits
@@ -68,3 +71,4 @@ commentapi.Config{UI: commentui.New(commentui.Config{Prefix: "/comments"})}
 - Show `text`, `name` and `reply` as text, not as HTML.
 - Without `Check` a user can write to any topic.
 - One review for each user and topic, comments without stars are not limited to one.
+- Answers have one level: an answer to an answer goes under the same comment.

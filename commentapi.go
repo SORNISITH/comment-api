@@ -29,16 +29,18 @@ import (
 
 // Comment [Public]: a comment, or a review when it has stars.
 type Comment struct {
-	ID        string `json:"id" db:"id,key,size=40"`
-	Topic     string `json:"topic" db:"topic,size=191,index"` // "post:hello", "product:abc"
-	UserID    string `json:"-" db:"user_id,size=191,index"`
-	Once      string `json:"-" db:"once,size=64,unique"` // one review for each user and topic
-	Name      string `json:"name" db:"name,size=100"`
-	Stars     int64  `json:"stars" db:"stars"` // 1 to 5, 0 = a comment without stars
-	Text      string `json:"text" db:"text"`
-	Reply     string `json:"reply" db:"reply"` // answer of the owner
-	Approved  bool   `json:"approved" db:"approved"`
-	CreatedAt int64  `json:"created_at" db:"created_at,index"`
+	ID        string    `json:"id" db:"id,key,size=40"`
+	Topic     string    `json:"topic" db:"topic,size=191,index"` // "post:hello", "product:abc"
+	UserID    string    `json:"-" db:"user_id,size=191,index"`
+	Once      string    `json:"-" db:"once,size=64,unique"` // one review for each user and topic
+	Name      string    `json:"name" db:"name,size=100"`
+	Stars     int64     `json:"stars" db:"stars"` // 1 to 5, 0 = a comment without stars
+	Text      string    `json:"text" db:"text"`
+	Reply     string    `json:"reply" db:"reply"`                 // answer of the owner
+	Parent    string    `json:"parent" db:"parent,size=40,index"` // ID of the comment it answers, "" = not an answer
+	Answers   []Comment `json:"answers,omitempty" db:"-"`         // oldest first, 200 at most for a page
+	Approved  bool      `json:"approved" db:"approved"`
+	CreatedAt int64     `json:"created_at" db:"created_at,index"`
 }
 
 // Summary [Public]: stars of a topic.
@@ -153,7 +155,29 @@ func (m *Module) Init() error {
 
 // Add [Public]: saves a comment of a user; with stars it is a review, one for each topic.
 func (m *Module) Add(ctx context.Context, user authapi.User, topic, text string, stars int64) (Comment, error) {
-	c := Comment{ID: strings.ToLower(rand.Text()), Topic: topic, UserID: user.ID, Stars: stars, Text: text, Approved: m.config.Open, CreatedAt: time.Now().UnixMilli()}
+	return m.add(ctx, user, Comment{Topic: topic, Text: text, Stars: stars})
+}
+
+// Answer [Public]: saves an answer of a user to a visible comment; an answer to an answer goes to the same comment.
+func (m *Module) Answer(ctx context.Context, user authapi.User, id, text string) (Comment, error) {
+	found, err := m.table.Find(ctx, "WHERE id = ? AND approved = ?", id, true)
+	if err != nil {
+		return Comment{}, err
+	}
+	if len(found) == 0 {
+		return Comment{}, ErrNotFound
+	}
+	parent := found[0].Parent
+	if parent == "" {
+		parent = found[0].ID
+	}
+	return m.add(ctx, user, Comment{Topic: found[0].Topic, Text: text, Parent: parent})
+}
+
+// add [Private]: checks and saves a comment.
+func (m *Module) add(ctx context.Context, user authapi.User, c Comment) (Comment, error) {
+	c.ID, c.UserID, c.Approved, c.CreatedAt = strings.ToLower(rand.Text()), user.ID, m.config.Open, time.Now().UnixMilli()
+	topic, stars := c.Topic, c.Stars
 	if user.ID == "" {
 		return c, errors.New("comment-api: the ID of the user is required")
 	}
@@ -208,7 +232,21 @@ func (m *Module) List(ctx context.Context, topic, userID string, before int64, l
 	if before <= 0 {
 		before = 1 << 62
 	}
-	return m.table.Find(ctx, "WHERE topic = ? AND (approved = ? OR user_id = ?) AND created_at < ? ORDER BY created_at DESC, id LIMIT ?", topic, true, userID, before, min(max(limit, 1), 100))
+	comments, err := m.table.Find(ctx, "WHERE topic = ? AND parent = '' AND (approved = ? OR user_id = ?) AND created_at < ? ORDER BY created_at DESC, id LIMIT ?", topic, true, userID, before, min(max(limit, 1), 100))
+	if err != nil || len(comments) == 0 {
+		return comments, err
+	}
+	place, args := map[string]int{}, []any{true, userID}
+	for i, c := range comments {
+		place[c.ID] = i
+		args = append(args, c.ID)
+	}
+	answers, err := m.table.Find(ctx, "WHERE (approved = ? OR user_id = ?) AND parent IN (?"+strings.Repeat(", ?", len(comments)-1)+") ORDER BY created_at, id LIMIT 200", args...)
+	for _, a := range answers {
+		c := &comments[place[a.Parent]]
+		c.Answers = append(c.Answers, a)
+	}
+	return comments, err
 }
 
 // Stars [Public]: returns the number of approved reviews and their average.
@@ -231,6 +269,14 @@ func (m *Module) Waiting(ctx context.Context) ([]Comment, error) {
 	return m.table.Find(ctx, "WHERE approved = ? ORDER BY created_at, id LIMIT 100", false)
 }
 
+// All [Public]: returns comments of all topics, newest first; before is a CreatedAt, 0 = newest.
+func (m *Module) All(ctx context.Context, before int64) ([]Comment, error) {
+	if before <= 0 {
+		before = 1 << 62
+	}
+	return m.table.Find(ctx, "WHERE created_at < ? ORDER BY created_at DESC, id LIMIT 100", before)
+}
+
 // Change [Public]: approves or hides a comment and saves the answer of the owner.
 func (m *Module) Change(ctx context.Context, id string, approved bool, reply string) (Comment, error) {
 	if err := clean("reply", &reply, m.config.MaxLength, false); err != nil {
@@ -249,19 +295,26 @@ func (m *Module) Change(ctx context.Context, id string, approved bool, reply str
 	return found[0], nil
 }
 
-// Delete [Public]: deletes a comment of the user, any comment with "".
+// Delete [Public]: deletes a comment of the user with its answers, any comment with "".
 func (m *Module) Delete(ctx context.Context, id, userID string) error {
 	n, err := m.table.Exec(ctx, "DELETE FROM {t} WHERE id = ? AND (user_id = ? OR ? = '')", id, userID, userID)
 	if err == nil && n == 0 {
 		err = ErrNotFound
+	}
+	if err == nil {
+		_, err = m.table.Exec(ctx, "DELETE FROM {t} WHERE parent = ?", id)
 	}
 	return err
 }
 
 // DeleteUser [Public]: deletes all comments of a user, for authapi.Config{OnDelete}.
 func (m *Module) DeleteUser(ctx context.Context, userID string) error {
-	_, err := m.table.Exec(ctx, "DELETE FROM {t} WHERE user_id = ?", userID)
-	return err
+	comments, err := m.table.Find(ctx, "WHERE user_id = ? AND parent = ''", userID)
+	for _, c := range comments {
+		err = errors.Join(err, m.Delete(ctx, c.ID, userID))
+	}
+	_, last := m.table.Exec(ctx, "DELETE FROM {t} WHERE user_id = ?", userID)
+	return errors.Join(err, last)
 }
 
 // clean [Private]: removes spaces around the text and letters that databases refuse, and checks its length.
@@ -317,8 +370,10 @@ func (m *Module) handleList(c *gin.Context) {
 	// "mine" lets the page show a delete button.
 	mine := []string{}
 	for _, comment := range comments {
-		if user.ID != "" && comment.UserID == user.ID {
-			mine = append(mine, comment.ID)
+		for _, c := range append([]Comment{comment}, comment.Answers...) {
+			if user.ID != "" && c.UserID == user.ID {
+				mine = append(mine, c.ID)
+			}
 		}
 	}
 	m.answer(c, gin.H{"items": comments, "stars": stars, "mine": mine, "signed_in": user.ID != ""}, err)
@@ -327,8 +382,8 @@ func (m *Module) handleList(c *gin.Context) {
 // handleAdd [Route]: POST /api/comments
 func (m *Module) handleAdd(c *gin.Context) {
 	var in struct {
-		Topic, Text string
-		Stars       int64
+		Topic, Text, Parent string
+		Stars               int64
 	}
 	user, ok := m.config.Auth.CurrentUser(c)
 	if !ok {
@@ -336,6 +391,11 @@ func (m *Module) handleAdd(c *gin.Context) {
 		return
 	}
 	if body(c, &in) {
+		if in.Parent != "" {
+			comment, err := m.Answer(c.Request.Context(), user, in.Parent, in.Text)
+			m.answer(c, comment, err)
+			return
+		}
 		comment, err := m.Add(c.Request.Context(), user, in.Topic, in.Text, in.Stars)
 		m.answer(c, comment, err)
 	}
@@ -351,8 +411,14 @@ func (m *Module) handleDelete(c *gin.Context) {
 	m.answer(c, nil, m.Delete(c.Request.Context(), c.Param("id"), user.ID))
 }
 
-// handleAll [Route]: GET /api/comments/admin
+// handleAll [Route]: GET /api/comments/admin?all=1&before=
 func (m *Module) handleAll(c *gin.Context) {
+	if c.Query("all") == "1" {
+		before, _ := strconv.ParseInt(c.Query("before"), 10, 64)
+		comments, err := m.All(c.Request.Context(), before)
+		m.answer(c, comments, err)
+		return
+	}
 	comments, err := m.Waiting(c.Request.Context())
 	m.answer(c, comments, err)
 }
