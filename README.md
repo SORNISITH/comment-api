@@ -26,6 +26,7 @@ err := comments.Init()
 | `Check` | `func(ctx, user authapi.User, c *Comment) error` | none; the error is shown to the user |
 | `OnNew` | `func(ctx, c Comment)` | none |
 | `Admin` | `gin.HandlerFunc` | none = no admin routes |
+| `UI` | `commentapi.Frontend` | none = no pages; `commentui.New(commentui.Config{})` |
 | `Logger` | `*slog.Logger` | `slog.Default()` |
 
 ## Custom
@@ -37,6 +38,12 @@ commentapi.Config{Check: func(ctx context.Context, user authapi.User, c *comment
 	}
 	return nil // also check that the topic exists
 }}
+```
+
+Pages from [comment-ui](https://github.com/SORNISITH/comment-ui), or your own `Frontend`:
+
+```go
+commentapi.Config{UI: commentui.New(commentui.Config{Prefix: "/comments"})}
 ```
 
 ## API

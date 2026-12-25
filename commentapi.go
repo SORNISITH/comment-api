@@ -4,7 +4,7 @@
 //	err := comments.Init()
 //
 // Routes: GET POST /api/comments?topic=post:hello  DELETE /api/comments/:id  /api/comments/admin
-// Custom: Config{Check: onlyBuyers, Open: true}
+// Custom: Config{Check: onlyBuyers, Open: true, UI: commentui.New(commentui.Config{})}
 package commentapi
 
 import (
@@ -47,6 +47,11 @@ type Summary struct {
 	Average float64 `json:"average"`
 }
 
+// Frontend [Interface]: mounts the pages; admin is true when the owner has routes.
+type Frontend interface {
+	Mount(router gin.IRouter, api, login string, admin bool) error
+}
+
 // Config [Public]: settings and dependencies.
 type Config struct {
 	Router     gin.IRouter                                                    // r, or nil -> no routes
@@ -62,6 +67,7 @@ type Config struct {
 	Check      func(ctx context.Context, user authapi.User, c *Comment) error // the topic exists, the user has bought it; the error is shown to the user
 	OnNew      func(ctx context.Context, c Comment)                           // tell the owner
 	Admin      gin.HandlerFunc                                                // perms.Require("comments", "manage"); nil -> no admin routes
+	UI         Frontend                                                       // commentui.New(commentui.Config{}), or nil -> no pages
 	Logger     *slog.Logger                                                   // slog.Default() (default)
 }
 
@@ -134,6 +140,13 @@ func (m *Module) Init() error {
 		admin.GET("", m.handleAll)
 		admin.PUT("/:id", m.handleChange)
 		admin.DELETE("/:id", m.handleRemove)
+	}
+	if c.UI != nil {
+		login := "/login"
+		if auth, ok := c.Auth.(*authapi.Module); ok {
+			login = auth.Routes.LoginPage
+		}
+		return c.UI.Mount(c.Router, c.Prefix, login, c.Admin != nil)
 	}
 	return nil
 }
