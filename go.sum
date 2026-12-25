@@ -2,10 +2,10 @@ cloud.google.com/go/compute/metadata v0.10.0 h1:pyKMUQSwchgkIBBJGdILqQbs/BNJXqwS
 cloud.google.com/go/compute/metadata v0.10.0/go.mod h1:rGFHRrIif570kSibjFTMbt6/4/tzgJWFGI/HVol4GIk=
 filippo.io/edwards25519 v1.2.0 h1:crnVqOiS4jqYleHd9vaKZ+HKtHfllngJIiOpNpoJsjo=
 filippo.io/edwards25519 v1.2.0/go.mod h1:xzAOLCNug/yB62zG1bQ8uziwrIqIuxhctzJT18Q77mc=
-github.com/SORNISITH/auth-api v0.2.0 h1:vVeN/pt4lg0q9hfslS/K1KRgPtK/jlohTLC2/MIl7js=
-github.com/SORNISITH/auth-api v0.2.0/go.mod h1:880CrzuzqLBSVy6yeBDKhuxDhXNK057m2P6nrdPxuao=
-github.com/SORNISITH/auth-ui v0.2.0 h1:Lm3HwnKMGm2bzZ55y3dDCa+L/2vMinPDOu5F7p4rx74=
-github.com/SORNISITH/auth-ui v0.2.0/go.mod h1:2SBOiH9jcDHjsbBcMf31GcqjKRUa9pv1cDMQveV0r9U=
+github.com/SORNISITH/auth-api v0.3.1 h1:6EZqi5hu0swTkqtMah/P38h/DPiWGHG3SbO5N6e4BW0=
+github.com/SORNISITH/auth-api v0.3.1/go.mod h1:ilARDdgIfHb0AMWfIJon5YlX2pPul8QUnr8gYWFpC48=
+github.com/SORNISITH/auth-ui v0.3.1 h1:SvYgcNhPXaPYmsxWNYQC4VhPhcEcfv8V78wDI7sIKrQ=
+github.com/SORNISITH/auth-ui v0.3.1/go.mod h1:2SBOiH9jcDHjsbBcMf31GcqjKRUa9pv1cDMQveV0r9U=
 github.com/SORNISITH/db-connector v0.2.0 h1:AwHoXniZHkw+p0D6egIVaPM2m1av9WC11Q0UKDMoY6o=
 github.com/SORNISITH/db-connector v0.2.0/go.mod h1:cI3Q2iCHcQdtBELuKW59vcAfgCaYH8LIa7jozxXwaPM=
 github.com/a-h/templ v0.3.1100 h1:lQhjVs1IL+M6QWUvojaFBd21+kzwATppSyWkWB9oHoM=
