@@ -3,9 +3,9 @@ module github.com/SORNISITH/comment-api
 go 1.27.5
 
 require (
-	github.com/SORNISITH/auth-api v0.4.1
+	github.com/SORNISITH/auth-api v0.5.0
 	github.com/SORNISITH/db-connector v0.2.0
-	github.com/SORNISITH/db-table v0.2.0
+	github.com/SORNISITH/db-table v0.2.1
 	github.com/gin-gonic/gin v1.12.0
 )
 
