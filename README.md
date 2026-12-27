@@ -40,12 +40,6 @@ commentapi.Config{Check: func(ctx context.Context, user authapi.User, c *comment
 }}
 ```
 
-Pages from [comment-ui](https://github.com/SORNISITH/comment-ui), or your own `Frontend`:
-
-```go
-commentapi.Config{UI: commentui.New(commentui.Config{Prefix: "/comments"})}
-```
-
 ## API
 
 - `commentapi.New(config Config) *Module`, `(m *Module) Init() error`
