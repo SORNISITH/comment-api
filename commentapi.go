@@ -202,20 +202,26 @@ func (m *Module) add(ctx context.Context, user authapi.User, c Comment) (Comment
 			return c, &Error{http.StatusForbidden, err.Error()}
 		}
 	}
-	// shortcut: two at the same moment can pass the limit together, enough against spam.
-	last, err := m.table.Find(ctx, "WHERE user_id = ? AND created_at > ? LIMIT ?", user.ID, c.CreatedAt-time.Hour.Milliseconds(), m.config.MaxPerHour)
-	if err != nil {
-		return c, err
-	}
-	if len(last) >= m.config.MaxPerHour {
-		return c, &Error{http.StatusTooManyRequests, "too many comments, try again later"}
-	}
 	c.Once = c.ID
 	if stars > 0 {
 		hash := sha256.Sum256([]byte(user.ID + "\x00" + topic))
 		c.Once = hex.EncodeToString(hash[:])
 	}
-	if err := m.table.Insert(ctx, c); err != nil {
+	err = dbtable.Locked(ctx, m.config.DB, m.config.Dialect, m.table.Name+" "+user.ID, func(tx dbtable.Conn) error {
+		last, err := m.table.In(tx).Find(ctx, "WHERE user_id = ? AND created_at > ? LIMIT ?", user.ID, c.CreatedAt-time.Hour.Milliseconds(), m.config.MaxPerHour)
+		if err != nil {
+			return err
+		}
+		if len(last) >= m.config.MaxPerHour {
+			return &Error{http.StatusTooManyRequests, "too many comments, try again later"}
+		}
+		return m.table.In(tx).Insert(ctx, c)
+	})
+	var refused *Error
+	if errors.As(err, &refused) {
+		return c, refused
+	}
+	if err != nil {
 		if old, findErr := m.table.Find(ctx, "WHERE once = ?", c.Once); findErr == nil && len(old) > 0 {
 			return c, &Error{http.StatusConflict, "you already wrote a review, delete it first"}
 		}
