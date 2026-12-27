@@ -24,6 +24,7 @@ import (
 
 	authapi "github.com/SORNISITH/auth-api"
 	dbtable "github.com/SORNISITH/db-table"
+	"github.com/SORNISITH/kit"
 	"github.com/gin-gonic/gin"
 )
 
@@ -325,12 +326,12 @@ func (m *Module) DeleteUser(ctx context.Context, userID string) error {
 
 // clean [Private]: removes spaces around the text and letters that databases refuse, and checks its length.
 func clean(name string, text *string, size int, required bool) error {
-	*text = strings.TrimSpace(strings.ReplaceAll(strings.ToValidUTF8(*text, ""), "\x00", ""))
+	var err error
+	if *text, err = kit.Text(*text, size); err != nil {
+		return &Error{http.StatusBadRequest, name + ": " + err.Error()}
+	}
 	if required && *text == "" {
 		return &Error{http.StatusBadRequest, name + " is required"}
-	}
-	if len([]rune(*text)) > size {
-		return &Error{http.StatusBadRequest, fmt.Sprintf("%s: %d characters at most", name, size)}
 	}
 	return nil
 }
