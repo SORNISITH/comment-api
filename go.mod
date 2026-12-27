@@ -3,7 +3,7 @@ module github.com/SORNISITH/comment-api
 go 1.27.5
 
 require (
-	github.com/SORNISITH/auth-api v0.5.0
+	github.com/SORNISITH/auth-api v0.7.0
 	github.com/SORNISITH/db-connector v0.2.0
 	github.com/SORNISITH/db-table v0.3.0
 	github.com/SORNISITH/kit v0.2.0
@@ -13,7 +13,7 @@ require (
 require (
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
 	filippo.io/edwards25519 v1.2.0 // indirect
-	github.com/SORNISITH/auth-ui v0.4.1 // indirect
+	github.com/SORNISITH/auth-ui v0.5.0 // indirect
 	github.com/a-h/templ v0.3.1100 // indirect
 	github.com/bytedance/gopkg v0.1.3 // indirect
 	github.com/bytedance/sonic v1.15.0 // indirect
