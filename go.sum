@@ -8,6 +8,10 @@ github.com/SORNISITH/auth-ui v0.5.0 h1:NJTTYizKVxudggjUo3hgmZ60XdOcAuk5UJR/g2TLv
 github.com/SORNISITH/auth-ui v0.5.0/go.mod h1:2SBOiH9jcDHjsbBcMf31GcqjKRUa9pv1cDMQveV0r9U=
 github.com/SORNISITH/db-connector v0.2.0 h1:AwHoXniZHkw+p0D6egIVaPM2m1av9WC11Q0UKDMoY6o=
 github.com/SORNISITH/db-connector v0.2.0/go.mod h1:cI3Q2iCHcQdtBELuKW59vcAfgCaYH8LIa7jozxXwaPM=
+github.com/SORNISITH/db-table v0.3.0 h1:7NayZOvca0R7ZpG6nkg5rEIkR1WsUkPtDBoUuw/ADt4=
+github.com/SORNISITH/db-table v0.3.0/go.mod h1:RjOXQo714us58nyIFINl3RtrBomEHZCKu/1ugFWxXB4=
+github.com/SORNISITH/kit v0.2.0 h1:9kylh7FnEl5xidJQH5qBzN/46IiaGCkeeKbmhZ1+MKM=
+github.com/SORNISITH/kit v0.2.0/go.mod h1:UgiZvg4XqvvliAgwGuzmMDu3xbmw9V/eizJyLYG305s=
 github.com/a-h/templ v0.3.1100 h1:lQhjVs1IL+M6QWUvojaFBd21+kzwATppSyWkWB9oHoM=
 github.com/a-h/templ v0.3.1100/go.mod h1:j1WAOR7749mlo1AxFLQ7qbDFW5VwyoqszRTlKqEHN9M=
 github.com/bytedance/gopkg v0.1.3 h1:TPBSwH8RsouGCBcMBktLt1AymVo2TVsBVCY4b6TnZ/M=
