@@ -93,7 +93,7 @@ func (e *Error) Error() string { return e.Message }
 // ErrNotFound [Public]: there is no such comment.
 var ErrNotFound error = &Error{http.StatusNotFound, "comment not found"}
 
-var topicName = regexp.MustCompile(`^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N}:/_.-]{0,190}$`)
+var topicName = regexp.MustCompile(`^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N}:/_.~-]{0,190}$`)
 
 // New [Public]: creates the module.
 func New(config Config) *Module {
