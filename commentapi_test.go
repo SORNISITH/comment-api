@@ -139,7 +139,7 @@ func TestComments(t *testing.T) {
 			t.Fatal(err)
 		}
 		call(t, r, "bob", "POST", path, `{"parent":"`+answer.ID+`","text":"so"}`, 200, &second)
-		if page := list("bob"); answer.Stars != 0 || answer.Topic != first.Topic || len(page.Items) != 2 || len(page.Items[0].Answers) != 2 || page.Items[0].Answers[1].ID != second.ID || page.Stars.Count != 2 {
+		if page := list("bob"); answer.Stars != 0 || answer.Topic != first.Topic || len(page.Items) != 2 || len(page.Items[0].Answers) != 2 || !slices.ContainsFunc(page.Items[0].Answers, func(c Comment) bool { return c.ID == second.ID }) || page.Stars.Count != 2 {
 			t.Errorf("%+v", page)
 		}
 		call(t, r, "bob", "DELETE", path+"/"+first.ID, "", 204, nil)
@@ -191,4 +191,55 @@ func env(name, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func TestBlockAndReport(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	eachDatabase(t, func(t *testing.T, db *sql.DB, dialect, table string) {
+		r, told := gin.New(), ""
+		m := New(Config{Router: r, Auth: headerAuth{}, DB: db, Dialect: dialect, Table: table, Open: true,
+			OnReport: func(_ context.Context, user authapi.User, c Comment, reason string) error {
+				told = user.ID + " " + c.Text + " " + reason
+				return nil
+			}})
+		if err := m.Init(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = db.Exec("DROP TABLE IF EXISTS " + table + "_blocks") })
+		const path = "/api/comments"
+		var bad, good Comment
+		call(t, r, "bob", "POST", path, `{"topic":"post:a","text":"bad"}`, 200, &bad)
+		call(t, r, "ann", "POST", path, `{"topic":"post:a","text":"good"}`, 200, &good)
+		call(t, r, "bob", "POST", path, `{"parent":"`+good.ID+`","text":"bad answer"}`, 200, nil)
+		seen := func(user string) (n, blocked int) {
+			var page struct {
+				Items   []Comment
+				Blocked int
+			}
+			call(t, r, user, "GET", path+"?topic=post:a", "", 200, &page)
+			for _, c := range page.Items {
+				n += 1 + len(c.Answers)
+			}
+			return n, page.Blocked
+		}
+		call(t, r, "ann", "POST", path+"/"+bad.ID+"/report", `{"reason":""}`, 400, nil)
+		call(t, r, "ann", "POST", path+"/"+bad.ID+"/report", `{"reason":"rude"}`, 204, nil)
+		if told != "ann bad rude" {
+			t.Error("report: ", told)
+		}
+		call(t, r, "ann", "POST", path+"/"+good.ID+"/block", "", 400, nil)
+		for range 2 {
+			call(t, r, "ann", "POST", path+"/"+bad.ID+"/block", "", 204, nil)
+		}
+		if n, blocked := seen("ann"); n != 1 || blocked != 1 {
+			t.Error("ann sees ", n, blocked)
+		}
+		if n, blocked := seen("carl"); n != 3 || blocked != 0 {
+			t.Error("carl sees ", n, blocked)
+		}
+		call(t, r, "ann", "DELETE", path+"/blocks", "", 204, nil)
+		if n, _ := seen("ann"); n != 3 {
+			t.Error("unblocked: ", n)
+		}
+	})
 }

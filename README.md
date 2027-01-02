@@ -27,6 +27,7 @@ err := comments.Init()
 | `Name` | `func(ctx, user authapi.User) (string, error)` | the username, never the email |
 | `Check` | `func(ctx, user authapi.User, c *Comment) error` | none; the error is shown to the user |
 | `OnNew` | `func(ctx, c Comment)` | none |
+| `OnReport` | `func(ctx, user, c Comment, reason string) error` | none = no "Report" |
 | `Owns` | `func(ctx, userID, topic string) bool` | none; `true` for the own page of the user: the list has `"own": true`, `comment-ui` shows no form |
 | `Admin` | `gin.HandlerFunc` | none = no admin routes |
 | `UI` | `commentapi.Frontend` | none = no pages; `commentui.New(commentui.Config{})` |
@@ -59,6 +60,9 @@ commentapi.Config{Check: func(ctx context.Context, user authapi.User, c *comment
 | `POST` | `/api/comments` `{"topic": "", "text": "", "stars": 5}` | comment; `409` second review; `429` too many |
 | `POST` | `/api/comments` `{"parent": "COMMENT_ID", "text": ""}` | answer to a comment |
 | `DELETE` | `/api/comments/:id` | `204`, with its answers |
+| `POST` | `/api/comments/:id/block` | `204`: this person does not see the comments of the writer any more |
+| `DELETE` | `/api/comments/blocks` | `204`: sees them again |
+| `POST` | `/api/comments/:id/report` `{"reason": ""}` | `204`; only with `OnReport` |
 | `GET` | `/api/comments/admin` | comments to check |
 | `GET` | `/api/comments/admin?all=1&before=` | 100 comments of all topics, newest first |
 | `PUT` `DELETE` | `/api/comments/admin/:id` `{"approved": true, "reply": ""}` | comment / `204` |

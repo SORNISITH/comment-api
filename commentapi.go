@@ -57,28 +57,30 @@ type Frontend interface {
 
 // Config [Public]: settings and dependencies.
 type Config struct {
-	Router     gin.IRouter                                                    // r, or nil -> no routes
-	Auth       authapi.Authenticator                                          // required with Router
-	DB         *sql.DB                                                        // required
-	Dialect    string                                                         // "sqlite" (default) | "postgres" | "mysql"
-	Table      string                                                         // "nz_comments" (default)
-	Prefix     string                                                         // "/api/comments" (default)
-	Open       bool                                                           // true -> visible at once; false (default): after Approve
-	MaxLength  int                                                            // 2000 (default), letters
-	MaxPerHour int                                                            // 10 (default), comments of one user
-	Name       func(ctx context.Context, user authapi.User) (string, error)   // name to show; the username (default), never the email
-	Check      func(ctx context.Context, user authapi.User, c *Comment) error // the topic exists, the user has bought it; the error is shown to the user
-	Owns       func(ctx context.Context, userID, topic string) bool           // true -> this is the own page or product: the page shows no field for a new comment, only "Reply"; the rule itself is Check
-	OnNew      func(ctx context.Context, c Comment)                           // tell the owner
-	Admin      gin.HandlerFunc                                                // perms.Require("comments", "manage"); nil -> no admin routes
-	UI         Frontend                                                       // commentui.New(commentui.Config{}), or nil -> no pages
-	Logger     *slog.Logger                                                   // slog.Default() (default)
+	Router     gin.IRouter                                                                  // r, or nil -> no routes
+	Auth       authapi.Authenticator                                                        // required with Router
+	DB         *sql.DB                                                                      // required
+	Dialect    string                                                                       // "sqlite" (default) | "postgres" | "mysql"
+	Table      string                                                                       // "nz_comments" (default)
+	Prefix     string                                                                       // "/api/comments" (default)
+	Open       bool                                                                         // true -> visible at once; false (default): after Approve
+	MaxLength  int                                                                          // 2000 (default), letters
+	MaxPerHour int                                                                          // 10 (default), comments of one user
+	Name       func(ctx context.Context, user authapi.User) (string, error)                 // name to show; the username (default), never the email
+	Check      func(ctx context.Context, user authapi.User, c *Comment) error               // the topic exists, the user has bought it; the error is shown to the user
+	Owns       func(ctx context.Context, userID, topic string) bool                         // true -> this is the own page or product: the page shows no field for a new comment, only "Reply"; the rule itself is Check
+	OnNew      func(ctx context.Context, c Comment)                                         // tell the owner
+	OnReport   func(ctx context.Context, user authapi.User, c Comment, reason string) error // somebody reports a comment: tell the staff; nil -> no "Report"
+	Admin      gin.HandlerFunc                                                              // perms.Require("comments", "manage"); nil -> no admin routes
+	UI         Frontend                                                                     // commentui.New(commentui.Config{}), or nil -> no pages
+	Logger     *slog.Logger                                                                 // slog.Default() (default)
 }
 
 // Module [Public]: saves comments and reviews.
 type Module struct {
 	config Config
 	table  dbtable.Table[Comment]
+	blocks dbtable.Table[block]
 }
 
 // Error [Public]: a message for the user with its HTTP status.
@@ -118,7 +120,7 @@ func New(config Config) *Module {
 	if config.Logger == nil {
 		config.Logger = slog.Default()
 	}
-	return &Module{config, dbtable.Table[Comment]{DB: config.DB, Dialect: config.Dialect, Name: config.Table}}
+	return &Module{config, dbtable.Table[Comment]{DB: config.DB, Dialect: config.Dialect, Name: config.Table}, dbtable.Table[block]{DB: config.DB, Dialect: config.Dialect, Name: config.Table + "_blocks"}}
 }
 
 // Init [Public]: creates the table and mounts the routes.
@@ -129,7 +131,7 @@ func (m *Module) Init() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if err := m.table.Sync(ctx); err != nil {
+	if err := errors.Join(m.table.Sync(ctx), m.blocks.Sync(ctx)); err != nil {
 		return fmt.Errorf("comment-api: %w", err)
 	}
 	if c.Router == nil {
@@ -139,6 +141,11 @@ func (m *Module) Init() error {
 	r.GET("", c.Auth.InjectUser(), m.handleList)
 	r.POST("", c.Auth.RequireAuth(), m.handleAdd)
 	r.DELETE("/:id", c.Auth.RequireAuth(), m.handleDelete)
+	r.POST("/:id/block", c.Auth.RequireAuth(), m.handleBlock)
+	r.DELETE("/blocks", c.Auth.RequireAuth(), m.handleUnblock)
+	if c.OnReport != nil {
+		r.POST("/:id/report", c.Auth.RequireAuth(), m.handleReport)
+	}
 	if c.Admin != nil {
 		admin := r.Group("/admin", c.Auth.RequireAuth(), c.Admin)
 		admin.GET("", m.handleAll)
@@ -235,12 +242,13 @@ func (m *Module) add(ctx context.Context, user authapi.User, c Comment) (Comment
 	return c, nil
 }
 
-// List [Public]: returns approved comments and the own waiting ones, newest first; before is a CreatedAt, 0 = newest.
+// List [Public]: returns approved comments and the own waiting ones, without people that the user has blocked, newest first; before is a CreatedAt, 0 = newest.
 func (m *Module) List(ctx context.Context, topic, userID string, before int64, limit int) ([]Comment, error) {
 	if before <= 0 {
 		before = 1 << 62
 	}
-	comments, err := m.table.Find(ctx, "WHERE topic = ? AND parent = '' AND (approved = ? OR user_id = ?) AND created_at < ? ORDER BY created_at DESC, id LIMIT ?", topic, true, userID, before, min(max(limit, 1), 100))
+	hidden := " AND user_id NOT IN (SELECT blocked FROM " + m.config.Table + "_blocks WHERE user_id = ?)"
+	comments, err := m.table.Find(ctx, "WHERE topic = ? AND parent = '' AND (approved = ? OR user_id = ?) AND created_at < ?"+hidden+" ORDER BY created_at DESC, id LIMIT ?", topic, true, userID, before, userID, min(max(limit, 1), 100))
 	if err != nil || len(comments) == 0 {
 		return comments, err
 	}
@@ -249,7 +257,7 @@ func (m *Module) List(ctx context.Context, topic, userID string, before int64, l
 		place[c.ID] = i
 		args = append(args, c.ID)
 	}
-	answers, err := m.table.Find(ctx, "WHERE (approved = ? OR user_id = ?) AND parent IN (?"+strings.Repeat(", ?", len(comments)-1)+") ORDER BY created_at, id LIMIT 200", args...)
+	answers, err := m.table.Find(ctx, "WHERE (approved = ? OR user_id = ?) AND parent IN (?"+strings.Repeat(", ?", len(comments)-1)+")"+hidden+" ORDER BY created_at, id LIMIT 200", append(args, userID)...)
 	for _, a := range answers {
 		c := &comments[place[a.Parent]]
 		c.Answers = append(c.Answers, a)
@@ -322,7 +330,8 @@ func (m *Module) DeleteUser(ctx context.Context, userID string) error {
 		err = errors.Join(err, m.Delete(ctx, c.ID, userID))
 	}
 	_, last := m.table.Exec(ctx, "DELETE FROM {t} WHERE user_id = ?", userID)
-	return errors.Join(err, last)
+	_, blocks := m.blocks.Exec(ctx, "DELETE FROM {t} WHERE user_id = ? OR blocked = ?", userID, userID)
+	return errors.Join(err, last, blocks)
 }
 
 // clean [Private]: removes spaces around the text and letters that databases refuse, and checks its length.
@@ -384,7 +393,13 @@ func (m *Module) handleList(c *gin.Context) {
 			}
 		}
 	}
-	m.answer(c, gin.H{"items": comments, "stars": stars, "mine": mine, "signed_in": user.ID != "", "own": user.ID != "" && m.config.Owns != nil && m.config.Owns(ctx, user.ID, topic)}, err)
+	blocked := 0
+	if user.ID != "" && err == nil {
+		var list []block
+		list, err = m.blocks.Find(ctx, "WHERE user_id = ?", user.ID)
+		blocked = len(list)
+	}
+	m.answer(c, gin.H{"blocked": blocked, "report": m.config.OnReport != nil, "items": comments, "stars": stars, "mine": mine, "signed_in": user.ID != "", "own": user.ID != "" && m.config.Owns != nil && m.config.Owns(ctx, user.ID, topic)}, err)
 }
 
 // handleAdd [Route]: POST /api/comments
