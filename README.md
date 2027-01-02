@@ -27,6 +27,7 @@ err := comments.Init()
 | `Name` | `func(ctx, user authapi.User) (string, error)` | the username, never the email |
 | `Check` | `func(ctx, user authapi.User, c *Comment) error` | none; the error is shown to the user |
 | `OnNew` | `func(ctx, c Comment)` | none |
+| `Owns` | `func(ctx, userID, topic string) bool` | none; `true` for the own page of the user: the list has `"own": true`, `comment-ui` shows no form |
 | `Admin` | `gin.HandlerFunc` | none = no admin routes |
 | `UI` | `commentapi.Frontend` | none = no pages; `commentui.New(commentui.Config{})` |
 | `Logger` | `*slog.Logger` | `slog.Default()` |

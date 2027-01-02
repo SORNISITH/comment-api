@@ -68,6 +68,7 @@ type Config struct {
 	MaxPerHour int                                                            // 10 (default), comments of one user
 	Name       func(ctx context.Context, user authapi.User) (string, error)   // name to show; the username (default), never the email
 	Check      func(ctx context.Context, user authapi.User, c *Comment) error // the topic exists, the user has bought it; the error is shown to the user
+	Owns       func(ctx context.Context, userID, topic string) bool           // true -> this is the own page or product: the page shows no field for a new comment, only "Reply"; the rule itself is Check
 	OnNew      func(ctx context.Context, c Comment)                           // tell the owner
 	Admin      gin.HandlerFunc                                                // perms.Require("comments", "manage"); nil -> no admin routes
 	UI         Frontend                                                       // commentui.New(commentui.Config{}), or nil -> no pages
@@ -383,7 +384,7 @@ func (m *Module) handleList(c *gin.Context) {
 			}
 		}
 	}
-	m.answer(c, gin.H{"items": comments, "stars": stars, "mine": mine, "signed_in": user.ID != ""}, err)
+	m.answer(c, gin.H{"items": comments, "stars": stars, "mine": mine, "signed_in": user.ID != "", "own": user.ID != "" && m.config.Owns != nil && m.config.Owns(ctx, user.ID, topic)}, err)
 }
 
 // handleAdd [Route]: POST /api/comments

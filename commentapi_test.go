@@ -65,6 +65,7 @@ func TestComments(t *testing.T) {
 		r, told := gin.New(), 0
 		m := New(Config{Router: r, Auth: headerAuth{}, DB: db, Dialect: dialect, Table: table, MaxPerHour: 4, Admin: onlyBoss,
 			OnNew: func(context.Context, Comment) { told++ },
+			Owns:  func(_ context.Context, userID, _ string) bool { return userID == "boss" },
 			Check: func(_ context.Context, _ authapi.User, c *Comment) error {
 				if !strings.HasPrefix(c.Topic, "post:") {
 					return errors.New("no such post")
@@ -75,6 +76,12 @@ func TestComments(t *testing.T) {
 			t.Fatal(err)
 		}
 		const path = "/api/comments"
+		for user, want := range map[string]bool{"": false, "ann": false, "boss": true} {
+			var page struct{ Own bool }
+			if call(t, r, user, "GET", path+"?topic=post:a", "", 200, &page); page.Own != want {
+				t.Error("own page of ", user)
+			}
+		}
 		call(t, r, "", "POST", path, `{"topic":"post:a","text":"hi"}`, 401, nil)
 		call(t, r, "ann", "POST", path, `{"topic":"post:a","text":" "}`, 400, nil)
 		call(t, r, "ann", "POST", path, `{"topic":"post:a","text":"x","stars":6}`, 400, nil)
